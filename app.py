@@ -191,10 +191,11 @@ def main():
         st.sidebar.caption(f"🔐 **Son rapor doğrulama durumu:** {last_check.get('status')}")
 
     # Main Tabs
-    tab1, tab2, tab3 = st.tabs([
+    tab1, tab2, tab3, tab4 = st.tabs([
         "🔎 PubMed Literatür Taraması",
         "✅ PMID / DOI Doğrulama",
-        "📑 Türkçe Klinik Kanıt Raporu"
+        "📑 Türkçe Klinik Kanıt Raporu",
+        "🔬 Kaynak Kontrolü"
     ])
 
     # Tab 1: PubMed Search
@@ -683,6 +684,11 @@ def main():
                     )
         else:
             st.info("💡 Henüz bir arama yapılmadı. Lütfen önce **'🔎 PubMed Literatür Taraması'** sekmesinden bir sorgu çalıştırınız.")
+
+    with tab4:
+        from review_panel import render_review
+        render_review()
+
 
 if __name__ == "__main__":
     main()
