@@ -13,7 +13,7 @@ class TestAppRegression(unittest.TestCase):
     def test_new_search_clears_old_generated_report(
         self, mock_verify_cit, mock_gen_html, mock_gen_report, mock_search
     ):
-        mock_verify_cit.return_value = {"status": "verified", "verified": True, "reason": "match"}
+        mock_verify_cit.side_effect = lambda art: {"status": "verified", "verified": True, "reason": "match", "pmid": art["pmid"], "fetched_article": {"valid": True, **art}}
         mock_search.return_value = {
             "articles": [
                 {
@@ -33,7 +33,8 @@ class TestAppRegression(unittest.TestCase):
             "query": "query 1",
             "search_date": "2023-10-01"
         }
-        mock_gen_report.return_value = "# Report for Query 1"
+        from report_generator import generate_rule_based_turkish_report
+        mock_gen_report.side_effect = lambda **kw: generate_rule_based_turkish_report(kw["query"], kw["articles"], search_metadata=kw.get("search_metadata"), audit=kw.get("audit"))
         mock_gen_html.return_value = "<html>Report 1</html>"
 
         app_path = os.path.abspath("app.py")
@@ -50,12 +51,13 @@ class TestAppRegression(unittest.TestCase):
         report_btn.click().run()
 
         self.assertIn("generated_report", at.session_state)
-        self.assertEqual(at.session_state["generated_report"], "# Report for Query 1")
+        self.assertIn("query 1", at.session_state["generated_report"])
         metric_labels = [metric.label for metric in at.metric]
         metric_values = [str(metric.value) for metric in at.metric]
         self.assertIn("Uzman Hekim Değerlendirmesi", metric_labels)
         self.assertIn("Yapılmadı", metric_values)
         self.assertTrue(at.error or at.warning)
+        self.assertEqual(mock_verify_cit.call_count, 1)
 
         # Now perform a NEW search
         mock_search.return_value = {
@@ -86,8 +88,8 @@ class TestAppRegression(unittest.TestCase):
         self.assertNotIn("generated_report", at.session_state)
         self.assertNotIn("generated_html_report", at.session_state)
 
-    @patch("app.perform_red_team_audit")
-    @patch("app.UniversalEvidenceEngine.generate_synthesis_report")
+    @patch("report_generator.perform_red_team_audit")
+    @patch("universal_evidence_engine.UniversalEvidenceEngine.generate_synthesis_report")
     @patch("pubmed_client.search_pubmed")
     def test_synthesis_error_is_not_saved_as_downloadable_report(
         self, mock_search, mock_synthesize, mock_audit
@@ -117,7 +119,7 @@ class TestAppRegression(unittest.TestCase):
                 "grade_status": "GRADE Değerlendirilmedi",
             },
             "expert_physician_review": "Yapılmadı",
-            "verification_results": [],
+            "verification_results": [{"status": "verified", "verified": True, "pmid": "12345", "fetched_article": {"valid": True, **mock_search.return_value["articles"][0]}}],
         }
         mock_synthesize.return_value = {
             "status": "error",
@@ -215,6 +217,8 @@ class TestAppRegression(unittest.TestCase):
 
         llm_toggle = next(item for item in at.sidebar.checkbox if item.label == "OpenAI Sentez Motorunu Kullan")
         self.assertFalse(llm_toggle.value)
+        key_input = next(item for item in at.sidebar.text_input if "API Key" in item.label)
+        self.assertEqual(key_input.value, "")
 
     @patch("pubmed_client.search_pubmed")
     def test_article_identifiers_are_rendered_as_plain_text(self, mock_search):

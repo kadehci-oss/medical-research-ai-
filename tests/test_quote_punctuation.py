@@ -47,7 +47,7 @@ def test_report_background_quote(ending, expected):
     from tools.report_quality_audit import audit_report_quality
 
     article = {
-        "pmid": "MOCK-PMID", "title": "Mock record",
+        "pmid": "900000003", "title": "Mock record",
         "abstract": "Mock source sentence" + ending,
         "authors": [], "publication_types": [], "pub_year": "",
     }

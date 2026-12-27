@@ -179,7 +179,7 @@ class TestStudyCardExtraction(unittest.TestCase):
 
 class TestStreamlitStudyCardAndSection6(unittest.TestCase):
     @patch("pubmed_client.search_pubmed")
-    @patch("report_generator.verify_citation", return_value={"status": "verified", "verified": True, "reason": "match"})
+    @patch("report_generator.verify_citation")
     def test_search_card_and_report_table_do_not_cut_or_leave_english(self, _verify, mock_search):
         recorded = {article["pmid"]: article for article in _load("recorded_target_pmids.json")}
         card = _article(
@@ -188,9 +188,15 @@ class TestStreamlitStudyCardAndSection6(unittest.TestCase):
             ["Journal Article"],
             _CARD_ABSTRACT,
         )
+        articles = [card, recorded["40446701"]]
+        canonical = {article["pmid"]: article for article in articles}
+        _verify.side_effect = lambda citation: {
+            "status": "verified", "verified": True, "reason": "match",
+            "pmid": citation["pmid"], "fetched_article": dict(canonical[citation["pmid"]], valid=True),
+        }
         mock_search.return_value = {
             "status": "success",
-            "articles": [card, recorded["40446701"]],
+            "articles": articles,
             "total_count": 2,
             "query": "immune myopathy",
             "search_date": "2026-10-30",

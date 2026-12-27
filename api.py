@@ -9,6 +9,7 @@ from pubmed_client import (
     verify_doi,
     verify_citation,
 )
+from privacy_guard import validate_research_query
 from evidence_guards import retraction_status  # [mrai-fixes]
 from universal_evidence_engine import UniversalEvidenceEngine, run_universal_evidence_search, generate_universal_evidence_synthesis
 from report_generator import (
@@ -56,11 +57,18 @@ class ReportRequest(BaseModel):
 
 
 def _require_llm_transfer_confirmation(req: ReportRequest) -> None:
-    if req.use_llm and req.api_key and req.api_key.strip() and not req.llm_data_transfer_confirmed:
+    if req.use_llm and not req.llm_data_transfer_confirmed:
         raise HTTPException(
             status_code=422,
             detail="OpenAI sentezi için sorgu ve PubMed verilerinin OpenAI'ye gönderileceğini ve hasta kimliği/gizli sağlık verisi içermediğini açıkça onaylayın.",
         )
+
+
+def _require_research_query(query: str) -> None:
+    try:
+        validate_research_query(query)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def _load_verified_articles(citations: List[ArticleCitation]):
@@ -72,10 +80,10 @@ def _load_verified_articles(citations: List[ArticleCitation]):
     for citation in citations:
         payload = citation.model_dump(exclude_none=True)
         pmid = str(payload.get("pmid", "")).strip().lower().removeprefix("pmid:").strip()
-        if not pmid.isdigit() or len(pmid) > 10:
+        if not pmid.isascii() or not pmid.isdigit() or not 1 <= len(pmid) <= 9 or pmid.startswith("0"):
             raise HTTPException(
                 status_code=422,
-                detail={"pmid": pmid, "reason": "invalid_pmid", "message": "PMID must contain only digits."},
+                detail={"reason": "invalid_pmid", "message": "PMID must contain 1–9 ASCII digits."},
             )
         if pmid in seen_pmids:
             raise HTTPException(
@@ -135,6 +143,7 @@ def api_search_pubmed(
 ):
     if start_year is not None and end_year is not None and start_year > end_year:
         raise HTTPException(status_code=422, detail="start_year end_year değerinden büyük olamaz.")
+    _require_research_query(query)
     result = search_pubmed(
         query=query,
         max_results=max_results,
@@ -200,7 +209,7 @@ def api_verify_pmid(pmid: str):
 def api_verify_doi(doi: str):
     result = verify_doi(doi)
     if not result.get("valid"):
-        raise HTTPException(status_code=404, detail=result.get("error", "DOI not found or invalid"))
+        raise HTTPException(status_code=502 if result.get("reason") == "upstream_error" else 404, detail=result.get("error", "DOI not found or invalid"))
     return result
 
 
@@ -213,58 +222,9 @@ def api_verify_citation(citation: Dict[str, Any] = Body(...)):
     return verify_citation(citation)
 
 
-@app.post("/api/report")
-def api_generate_report(req: ReportRequest):
-    _require_llm_transfer_confirmation(req)
-    articles, verification_results = _load_verified_articles(req.articles)
-    audit = perform_red_team_audit(req.query, articles, verification_results=verification_results)
-    search_meta = {
-        "search_date": req.search_date,
-        "query": req.query
-    }
-    try:
-        report_md = generate_turkish_evidence_report(
-            query=req.query,
-            articles=articles,
-            api_key=req.api_key,
-            use_llm=req.use_llm,
-            allow_external_data_transfer=req.llm_data_transfer_confirmed,
-            model=req.model,
-            search_metadata=search_meta,
-            audit=audit,
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=500,
-            detail="Rapor oluşturulamadı. Lütfen daha sonra tekrar deneyin.",
-        ) from exc
-    quality_qc = validate_clinical_report_quality(report_md)
-    html_report = generate_html_report(req.query, articles, report_md, audit=audit)
-    pico = extract_pico(req.query)
-    risk_of_bias_list = [assess_risk_of_bias(art) for art in articles]
-    article_clinical_details = [
-        apply_structured_sample_size(extract_article_clinical_details(art, req.query), art) for art in articles
-    ]
-
-    return {
-        "query": req.query,
-        "pico": pico,
-        "risk_of_bias": risk_of_bias_list,
-        "article_clinical_details": article_clinical_details,
-        "report": report_md,
-        "html_report": html_report,
-        "quality_control": quality_qc,
-        "audit": audit
-    }
-
-
-@app.post("/api/universal_engine/synthesize")
-def api_universal_engine_synthesize(req: ReportRequest):
-    """
-    PubMed-record and available-abstract based preliminary Turkish synthesis.
-    Matching and structured extraction are heuristic, not specialist validation;
-    failed synthesis is returned as an HTTP error, not a successful empty report.
-    """
+def _synthesize_verified_report(req: ReportRequest):
+    """A single source gate and report release gate for both API routes."""
+    _require_research_query(req.query)
     _require_llm_transfer_confirmation(req)
     articles, verification_results = _load_verified_articles(req.articles)
     result = generate_universal_evidence_synthesis(
@@ -274,13 +234,37 @@ def api_universal_engine_synthesize(req: ReportRequest):
         use_llm=req.use_llm,
         allow_external_data_transfer=req.llm_data_transfer_confirmed,
         model=req.model,
-        search_metadata={"search_date": req.search_date, "query": req.query},
+        search_metadata={"search_date": req.search_date, "query": req.query, "total_count": None},
         verification_results=verification_results,
     )
     if not isinstance(result, dict) or result.get("status") != "success":
+        status = result.get("status") if isinstance(result, dict) else None
         detail = result.get("error") if isinstance(result, dict) else None
         raise HTTPException(
-            status_code=500,
+            status_code=422 if status == "no_eligible_evidence" else 500,
             detail=detail or "Sentez tamamlanamadı. Lütfen daha sonra tekrar deneyin.",
         )
     return result
+
+
+@app.post("/api/report")
+def api_generate_report(req: ReportRequest):
+    result = _synthesize_verified_report(req)
+    articles = result.get("eligible_articles", [])
+    # Keep the legacy keys but use exactly the approved source set and report.
+    return {
+        **result,
+        "report": result.get("report_markdown"),
+        "html_report": result.get("report_html"),
+        "risk_of_bias": [assess_risk_of_bias(art) for art in articles],
+        "article_clinical_details": [
+            apply_structured_sample_size(extract_article_clinical_details(art, req.query), art)
+            for art in articles
+        ],
+    }
+
+
+@app.post("/api/universal_engine/synthesize")
+def api_universal_engine_synthesize(req: ReportRequest):
+    """Return only report artifacts which passed common source and output gates."""
+    return _synthesize_verified_report(req)

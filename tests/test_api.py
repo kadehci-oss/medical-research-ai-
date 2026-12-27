@@ -226,7 +226,7 @@ class TestFastAPIApp(unittest.TestCase):
         self.assertEqual(response.json()["status"], "verified")
 
     @patch("api.verify_citation")
-    @patch("api.generate_turkish_evidence_report")
+    @patch("report_generator.generate_turkish_evidence_report")
     def test_api_generate_report(self, mock_generate, mock_verify_citation):
         mock_generate.return_value = "# 📑 Türkçe Kanıt Raporu\n\nTest report content."
         mock_verify_citation.return_value = {
@@ -264,34 +264,26 @@ class TestFastAPIApp(unittest.TestCase):
         }
 
         response = client.post("/api/report", json=payload)
-        self.assertEqual(response.status_code, 200)
-        data = response.json()
-        self.assertEqual(data["query"], "diabetes")
-        self.assertIn("Türkçe Kanıt Raporu", data["report"])
-        self.assertIn("html_report", data)
-        self.assertIn("audit", data)
-        self.assertIn("DENETLEME TAMAMLANDI", data["audit"]["status"])
-        self.assertIn("quality_control", data)
-        self.assertFalse(data["quality_control"]["valid"])
-        self.assertTrue(data["quality_control"]["missing_sections"])
+        self.assertEqual(response.status_code, 500)
+        self.assertNotIn("Test report content", response.text)
+        self.assertNotIn("html_report", response.json())
         self.assertEqual(mock_generate.call_args.kwargs["articles"][0]["title"], "Canonical PubMed title")
         self.assertEqual(mock_generate.call_args.kwargs["articles"][0]["abstract"], "Canonical abstract from PubMed")
 
-    @patch("api.perform_red_team_audit", return_value={})
     @patch("api._load_verified_articles", return_value=([], []))
-    @patch("api.generate_turkish_evidence_report", side_effect=RuntimeError("internal-sensitive-error"))
-    def test_api_generate_report_masks_generator_failure(self, _mock_generate, _mock_load, _mock_audit):
+    @patch("api.generate_universal_evidence_synthesis", return_value={"status":"error", "error":"Sentez tamamlanamadı."})
+    def test_api_generate_report_masks_generator_failure(self, _mock_generate, _mock_load):
         response = client.post(
             "/api/report",
             json={"query": "diabetes", "articles": [{"pmid": "12345"}]},
         )
 
         self.assertEqual(response.status_code, 500)
-        self.assertIn("Rapor oluşturulamadı", response.json()["detail"])
+        self.assertIn("Sentez tamamlanamadı", response.json()["detail"])
         self.assertNotIn("internal-sensitive-error", response.text)
 
     @patch("api.verify_citation")
-    @patch("api.generate_turkish_evidence_report")
+    @patch("report_generator.generate_turkish_evidence_report")
     def test_api_report_rejects_mismatched_citation_before_synthesis(self, mock_generate, mock_verify_citation):
         mock_verify_citation.return_value = {
             "status": "rejected",
@@ -329,15 +321,17 @@ class TestFastAPIApp(unittest.TestCase):
         self.assertEqual(synthesis_response.status_code, 422)
         self.assertIn("açıkça onaylayın", report_response.json()["detail"])
         mock_verify_citation.assert_not_called()
+        payload.pop("api_key")
+        self.assertEqual(client.post("/api/report", json=payload).status_code, 422)
+        self.assertEqual(client.post("/api/universal_engine/synthesize", json=payload).status_code, 422)
+        mock_verify_citation.assert_not_called()
 
     @patch("api.verify_citation")
-    @patch("api.generate_turkish_evidence_report")
     @patch("api.generate_universal_evidence_synthesis")
     def test_confirmed_llm_transfer_permission_reaches_both_generators(
-        self, mock_synthesize, mock_generate_report, mock_verify_citation
+        self, mock_synthesize, mock_verify_citation
     ):
         mock_synthesize.return_value = {"status": "success"}
-        mock_generate_report.return_value = "# Test report"
         mock_verify_citation.return_value = {
             "status": "verified",
             "verified": True,
@@ -369,8 +363,8 @@ class TestFastAPIApp(unittest.TestCase):
 
         self.assertEqual(report_response.status_code, 200)
         self.assertEqual(synthesis_response.status_code, 200)
-        self.assertTrue(mock_generate_report.call_args.kwargs["allow_external_data_transfer"])
-        self.assertTrue(mock_synthesize.call_args.kwargs["allow_external_data_transfer"])
+        self.assertEqual(mock_synthesize.call_count, 2)
+        self.assertTrue(all(call.kwargs["allow_external_data_transfer"] for call in mock_synthesize.call_args_list))
 
     @patch("api.verify_citation")
     def test_api_report_rejects_invalid_or_duplicate_pmids(self, mock_verify_citation):

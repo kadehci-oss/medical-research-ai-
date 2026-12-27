@@ -25,7 +25,6 @@ class TestSection5StreamlitReport(unittest.TestCase):
         self, mock_verify, mock_search
     ):
         os.environ.pop("OPENAI_API_KEY", None)
-        mock_verify.return_value = {"status": "verified", "verified": True, "reason": "match"}
         articles = [
             {
                 "pmid": "90000021",
@@ -71,6 +70,11 @@ class TestSection5StreamlitReport(unittest.TestCase):
                 "doi_url": "https://doi.org/10.1000/test-retro",
             },
         ]
+        canonical = {article["pmid"]: article for article in articles}
+        mock_verify.side_effect = lambda citation: {
+            "status": "verified", "verified": True, "reason": "match",
+            "pmid": citation["pmid"], "fetched_article": dict(canonical[citation["pmid"]], valid=True),
+        }
         mock_search.return_value = {
             "status": "success",
             "articles": articles,

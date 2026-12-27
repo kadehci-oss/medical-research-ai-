@@ -12,10 +12,10 @@ NORMAL_ABSTRACT = "This mock observational study evaluated treatment outcomes in
 
 def mock_articles(abstract):
     return [
-        {"title": "Mock record without abstract", "abstract": abstract,
+        {"pmid": "900000001", "title": "Mock record without abstract", "abstract": abstract,
          "authors": ["Mock Author"], "journal": "Mock Journal",
          "publication_types": ["Journal Article"]},
-        {"title": "Mock record with abstract", "abstract": NORMAL_ABSTRACT,
+        {"pmid": "900000002", "title": "Mock record with abstract", "abstract": NORMAL_ABSTRACT,
          "authors": ["Mock Author"], "journal": "Mock Journal",
          "publication_types": ["Journal Article"]},
     ]

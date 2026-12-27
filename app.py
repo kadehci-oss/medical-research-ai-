@@ -1,9 +1,12 @@
 import os
 import re
+import time
 import streamlit as st
 import pandas as pd
+from privacy_guard import validate_research_query
+from evidence_guards import filter_eligible_articles, retraction_status
 from pubmed_client import build_author_search_query, verify_pmid, verify_doi, verify_citation
-from universal_evidence_engine import UniversalEvidenceEngine
+from universal_evidence_engine import UniversalEvidenceEngine, require_canonical_verification
 import evidence_model
 import report_verification
 from question_framework import select_question_framework
@@ -57,7 +60,7 @@ def _render_specialty_caption(search_res: dict) -> None:
     if ranking.get("applied"):
         st.caption(
             "Etkinlik sorusu olduğu için randomize çalışmalar ve sistematik derlemeler listenin başına alındı. "
-            "İlk aramanın kayıtları listede duruyor."
+            f"Sonuç sınırı nedeniyle {ranking.get('omitted_by_cap', 0)} benzersiz aday listede yer almadı."
         )
 
 
@@ -136,15 +139,17 @@ def main():
     openai_api_key_env = os.environ.get("OPENAI_API_KEY", "")
     openai_api_key = st.sidebar.text_input(
         "OpenAI API Key (Opsiyonel)",
-        value=openai_api_key_env,
+        value="",
         type="password",
         help="LLM destekli rapor sentezi için API anahtarı. Girilmezse yerel kural tabanlı ön rapor üretilir."
     )
 
+    # Never inject a server-held secret into a browser widget.
+    openai_api_key = openai_api_key or openai_api_key_env
     use_llm_synth = st.sidebar.checkbox(
         "OpenAI Sentez Motorunu Kullan",
         value=False,
-        help="İşaretlenirse sorgunuz, makale başlıkları ve PubMed özetleri seçtiğiniz OpenAI modeline gönderilir. Tanımlanabilir hasta bilgisi girmeyin."
+        help="Deneysel ve rutin araştırma için önerilmez. Onay verirseniz sorgu ve uygun PubMed kayıtları OpenAI’ye gönderilir; yeni klinik ifadeler doğrulanamadığında yerel rapor kullanılır. Hasta bilgisi girmeyin."
     )
     llm_data_transfer_confirmed = False
     if use_llm_synth:
@@ -200,6 +205,7 @@ def main():
     # Tab 1: PubMed Search
     with tab1:
         st.subheader("PubMed Gerçek Zamanlı Literatür Arama (Evrensel Motor)")
+        st.warning("Arama sorgusu NCBI PubMed’e gönderilir. Hasta adı, kimlik, protokol numarası veya gizli sağlık bilgisi girmeyin. Otomatik tarama sınırlıdır; anonimlik garantisi vermez.")
 
         search_mode = st.radio(
             "Arama türü",
@@ -265,6 +271,14 @@ def main():
         if search_submitted and author_search_mode and not search_query:
             st.warning("PubMed'de araştırmacı aramak için geçerli bir ad ve soyad girin.")
         if search_submitted and search_query:
+            try:
+                validate_research_query(search_query)
+            except ValueError as exc:
+                st.error(str(exc))
+                search_submitted = False
+        if search_submitted and search_query:
+            st.session_state.pop("source_audit", None)
+            st.session_state.pop("source_audit_time", None)
             st.session_state.pop("generated_report", None)
             st.session_state.pop("generated_html_report", None)
             st.session_state.pop("generated_report_query", None)
@@ -302,7 +316,7 @@ def main():
             elif not articles:
                 st.warning("Belirtilen kriterlere uygun literatür kaydı bulunamadı.")
             else:
-                st.markdown(f"**Bulunan Toplam Kayıt:** {total_count} | **Gösterilen:** {len(articles)}")
+                st.markdown(f"**Ana sorgu toplamı:** {total_count if total_count is not None else 'doğrulanamadı'} | **Gösterilen:** {len(articles)}")
                 _render_specialty_caption(res)
                 active_query = st.session_state.get("active_query", "")
                 if st.session_state.get("active_search_mode") == "author":
@@ -316,6 +330,12 @@ def main():
                         f"Soru türü: {framework['question_type_tr']} — çerçeve: {framework['framework']}. "
                         "Kartlar, rapor bölüm 5/6 ve dışa aktarılan raporla aynı yapılandırılmış veri nesnesinden üretilir."
                     )
+                # Excluded citations remain bibliographic search results only; no clinical cards.
+                articles, excluded = filter_eligible_articles(articles)
+                if excluded:
+                    st.warning(f"{len(excluded)} kayıt klinik kanıt kartlarından çıkarıldı: " + ", ".join(
+                        f"PMID {item['pmid']} ({item['reason']})" for item in excluded
+                    ))
                 studies, relation_summary = evidence_model.build_studies(articles, active_query)
                 for idx, (art, study) in enumerate(zip(articles, studies), 1):
                     rob = study.legacy["rob"]
@@ -428,7 +448,24 @@ def main():
                 st.session_state.pop("generated_structured_json", None)
                 st.session_state.pop("generated_report_export", None)
 
-            audit_res = perform_red_team_audit(query, articles)
+            refresh_audit = st.button("Kaynak doğrulamasını yenile", key="refresh_source_audit")
+            if (refresh_audit or "source_audit" not in st.session_state
+                    or time.time() - st.session_state.get("source_audit_time", 0) > 600):
+                st.session_state["source_audit"] = perform_red_team_audit(query, articles)
+                st.session_state["source_audit_time"] = time.time()
+                for key in ("generated_report", "generated_html_report", "generated_cross_comp",
+                            "generated_structured_json", "generated_report_export", "generated_report_verification"):
+                    st.session_state.pop(key, None)
+            audit_res = st.session_state["source_audit"]
+            original_articles = articles
+            original_verification = require_canonical_verification(audit_res.get("verification_results", []))
+            if len(original_verification) == len(articles):
+                articles, excluded = filter_eligible_articles(articles, original_verification)
+            else:
+                articles, excluded = [], []
+                st.warning("Kaynak doğrulama listesi eksik; klinik rapor oluşturulamaz.")
+            if excluded:
+                st.warning(f"{len(excluded)} kaynağın doğrulama/uygunluk denetiminde elendiği saptandı.")
             model_studies, _ = evidence_model.build_studies(articles, query)
             model_checks = [
                 evidence_model.validate_study(study, article)
@@ -439,9 +476,9 @@ def main():
             # Audit Summary Cards
             col_a1, col_a2, col_a3, col_a4, col_a5 = st.columns(5)
             with col_a1:
-                st.metric("Toplam Kaynak", len(articles))
+                st.metric("Uygun kaynak / taranan", f"{len(articles)}/{len(original_articles)}")
             with col_a2:
-                st.metric("PubMed ile eşleşen kaynak", audit_res["citation_integrity"]["verified_citations"])
+                st.metric("PubMed ile eşleşen uygun kaynak", len(articles))
             with col_a3:
                 st.metric("Veri Kapsamı", "Yalnızca Özet (Abstract)")
             with col_a4:
@@ -463,7 +500,7 @@ def main():
             )
             st.caption("Bağımsız uzman hekim değerlendirmesi yapılmadı; depodaki değerlendirme formu boş protokoldür.")
 
-            if st.button("📑 Türkçe Kanıt Raporunu ve Tabloları Oluştur", type="primary", use_container_width=True):
+            if st.button("📑 Türkçe Kanıt Raporunu ve Tabloları Oluştur", type="primary", use_container_width=True, disabled=not articles):
                 st.session_state.pop("generated_report", None)
                 st.session_state.pop("generated_html_report", None)
                 st.session_state.pop("generated_cross_comp", None)
@@ -472,9 +509,11 @@ def main():
                 st.session_state.pop("generated_report_export", None)
                 with st.spinner("PubMed tabanlı ön rapor, kural tabanlı denetim ve tablolar hazırlanıyor..."):
                     search_meta = {
-                        "search_date": st.session_state["search_results"].get("search_date"),
-                        "query": query
+                        key: st.session_state["search_results"].get(key)
+                        for key in ("search_date", "query", "executed_query", "query_enhancement",
+                                    "evidence_ranking", "search_params", "pagination", "total_count")
                     }
+                    search_meta["query"] = query
                     engine = UniversalEvidenceEngine(
                         api_key=openai_api_key if use_llm_synth else None,
                         use_llm=use_llm_synth,
@@ -483,14 +522,19 @@ def main():
                     )
                     synth_res = engine.generate_synthesis_report(
                         query=query,
-                        articles=articles,
+                        articles=original_articles,
                         search_metadata=search_meta,
-                        verification_results=audit_res.get("verification_results", []),
+                        verification_results=original_verification,
                     )
                     if not isinstance(synth_res, dict) or synth_res.get("status") != "success":
                         error_message = synth_res.get("error") if isinstance(synth_res, dict) else None
                         st.error(error_message or "Sentez tamamlanamadı. Lütfen daha sonra tekrar deneyin.")
+                    elif (not synth_res.get("quality_control", {}).get("valid")
+                          or synth_res.get("report_verification", {}).get("status")
+                          not in (report_verification.STATUS_OK, report_verification.STATUS_WARN)):
+                        st.error("Rapor kalite veya kaynak denetiminden geçmedi; rapor ve indirme engellendi.")
                     else:
+                        articles = synth_res.get("eligible_articles", articles)
                         report_md = synth_res.get("report_markdown", "")
                         st.session_state["generated_report_verification"] = synth_res.get("report_verification") or {}
                         st.session_state["generated_structured_json"] = synth_res.get("structured_evidence_json") or ""
@@ -502,6 +546,15 @@ def main():
                         st.session_state["generated_cross_comp"] = cross_comp
                         st.session_state["generated_report_query"] = query
 
+            if "generated_report" in st.session_state:
+                cached_verification = st.session_state.get("generated_report_verification") or {}
+                cached_quality = validate_clinical_report_quality(st.session_state["generated_report"])
+                if (not cached_quality.get("valid") or cached_verification.get("status")
+                        not in (report_verification.STATUS_OK, report_verification.STATUS_WARN)):
+                    for key in ("generated_report", "generated_html_report", "generated_cross_comp",
+                                "generated_structured_json", "generated_report_export", "generated_report_verification"):
+                        st.session_state.pop(key, None)
+                    st.error("Kalite veya kaynak kontrolü geçemeyen rapor kaldırıldı.")
             if "generated_report" in st.session_state:
                 st.markdown("---")
                 verification = st.session_state.get("generated_report_verification") or {}

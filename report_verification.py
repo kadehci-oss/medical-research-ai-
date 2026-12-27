@@ -49,6 +49,14 @@ def verify_report(report_md: str, studies: List[em.Study]) -> Dict[str, Any]:
     warnings: List[str] = []
 
     cited = set(_PMID_RE.findall(text))
+    # Empty evidence is a separate nonclinical flow at the engine boundary.
+    # This function must never label an evidence-free report as verified,
+    # even if it uses a genuine no-result heading or contains a pasted query.
+    no_result = "### ⚠️ Sonuç Bulunamadı" in text
+    if no_result and studies:
+        problems.append("Uygun kaynaklar varken sonuç bulunamadı bildirimi kullanılamaz.")
+    if not cited or not studies:
+        problems.append("Doğrulamaya uygun kaynak PMID atfı yok veya kaynak kümesi boş.")
     unknown = sorted(p for p in cited if p not in by_pmid)
     if unknown:
         problems.append("Makale kümesinde olmayan PMID atfı: " + ", ".join(unknown))
@@ -89,7 +97,7 @@ def verify_report(report_md: str, studies: List[em.Study]) -> Dict[str, Any]:
         if hits:
             causal_hits.append({"pmids": ", ".join(sorted(pmids)), "words": ", ".join(hits), "line": line[:200]})
     if causal_hits:
-        warnings.append(f"Randomize olmayan çalışmaya bağlı satırlarda nedensel ifade: {len(causal_hits)}")
+        problems.append(f"Randomize olmayan çalışmaya bağlı satırlarda nedensel ifade: {len(causal_hits)}")
 
     inconsistent = [e for s in studies for e in s.estimates if e.validation == "tutarsiz"]
     if inconsistent:
