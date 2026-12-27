@@ -175,9 +175,11 @@ def test_doi_verification_never_accepts_unrelated_crossref_or_pubmed_records(mon
     crossref.json.return_value = {"message": {"DOI": wrong["doi"], "title": [wrong["title"]]}}
     monkeypatch.setattr(pubmed_client, "_get_with_retry", Mock(return_value=crossref))
     monkeypatch.setattr(pubmed_client, "search_pubmed", Mock(return_value={"articles": [wrong]}))
-    assert pubmed_client.verify_doi(ARTICLE["doi"])["valid"] is False
+    result = pubmed_client.verify_doi(ARTICLE["doi"])
+    assert result["valid"] is False
+    assert result["reason"] == "upstream_error"  # mismatched 200 is not a confirmed absence
     response = TestClient(api.app).get("/api/verify/doi/" + ARTICLE["doi"])
-    assert response.status_code == 404
+    assert response.status_code == 502
 
 
 def test_engine_good_source_set_can_succeed_and_preserves_true_search_count(monkeypatch):
