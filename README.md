@@ -95,7 +95,7 @@ CI (`.github/workflows/ci.yml`) installs from `requirements.lock`, runs `pip che
 | `NCBI_TOOL` | No | Tool name sent as `tool` on every E-utilities request and used in the User-Agent. Default: `MedicalResearchAI`. |
 | `NCBI_EMAIL` | No | Monitored contact sent as `email` on E-utilities requests and in the User-Agent when configured. No placeholder address is sent when unset; configure a monitored mailbox for NCBI to contact the operator. |
 | `NCBI_API_KEY` | No | When set, sent as `api_key` on E-utilities requests only (not to CrossRef). Raises the NCBI rate limit. Omit it to leave the parameter off the request. |
-| `OPENAI_API_KEY` | No | Credential for optional LLM report synthesis. Synthesis remains off until the user explicitly confirms data transfer. Once confirmed, the query, article metadata, and PubMed abstracts are sent to OpenAI. Do not include patient-identifying or confidential health information. |
+| `OPENAI_API_KEY` | No | Server-side credential for the experimental LLM path. Off by default; explicit confirmation is required before data is sent. New clinical wording is not released unless it matches the deterministic report. The ordinary local report is recommended. Do not include patient-identifying or confidential health information. |
 
 ```bash
 export NCBI_TOOL="MedicalResearchAI"
@@ -134,7 +134,9 @@ uvicorn api:app --host 127.0.0.1 --port 8000
 
 The report endpoints accept citation identifiers (PMID, with optional title/DOI for matching), fetch the authoritative article record from PubMed, and synthesize from that fetched record rather than trusting client-supplied abstracts or authors. At most 50 citations are accepted per report request.
 
-LLM synthesis is off by default. For API requests, setting `use_llm: true` with an OpenAI key also requires `llm_data_transfer_confirmed: true`; this confirms that the query and PubMed metadata/abstracts may be sent to OpenAI and contain no patient-identifying or confidential health data. Without that confirmation, the API rejects the request before fetching citations. In Streamlit, OpenAI also starts disabled and the user must explicitly confirm the data transfer; otherwise the report stays local and rule-based.
+LLM synthesis is off by default. For API requests, setting `use_llm: true` requires `llm_data_transfer_confirmed: true`; this confirms that the query and PubMed metadata/abstracts may be sent to OpenAI and contain no patient-identifying or confidential health data. Without that confirmation, the API rejects the request before fetching citations. In Streamlit, OpenAI also starts disabled and the user must explicitly confirm the data transfer; otherwise the report stays local and rule-based. Even when explicitly enabled, this experimental path sends the query and eligible source records externally and falls back to the deterministic report if wording changes (apart from whitespace). There is no independently validated claim-entailment check. Leave it disabled for routine research. The default key is held server-side rather than pre-populated in a browser widget.
+
+The PubMed search itself is external even with OpenAI disabled. A conservative preflight check rejects explicit patient identifiers, identifiable contact patterns, or labeled record numbers; it does not guarantee de-identification. Only enter anonymous research terms.
 
 The API does not provide user authentication or request-rate limiting. The documented Uvicorn command binds to `127.0.0.1`; do not expose the service directly to the public internet. A public deployment must add authentication, rate/body limits, TLS, and appropriate proxy configuration.
 
@@ -182,7 +184,7 @@ result = audit_report_quality(report_markdown)
 
 ---
 
-## Structured evidence engine (v1.5.0)
+## Structured evidence engine (v1.5 series)
 
 Every PubMed record is turned into one `Study` object (`evidence_model.py`). Search cards in Streamlit, report sections 5, 6, 7 and 12, the API detail endpoint and the downloadable Markdown/HTML/JSON exports all read the sample size and effect estimates from that same object, so a value cannot differ between views.
 
@@ -194,7 +196,7 @@ Every PubMed record is turned into one `Study` object (`evidence_model.py`). Sea
 - **Study relations:** a derived report is linked only when its role is explicit, its source text names one parent through a relation phrase, and the identity matches. A shared registry number or acronym alone, or similar titles, never merges cohorts. Ambiguous pooled analyses and derived reports without a verified parent are not promoted to independent primary units; this can undercount evidence and should be read as a conservative software rule, not a cohort adjudication.
 - **Question framework:** `question_framework.py` picks PICO, PIRD (diagnosis), PFO (prognosis), PEO/PECO (aetiology, harm), CoCoPop (epidemiology), screening-PICO or SPICE (health services). Values come only from the query. `question_parser.py` reads questions written as sentences ("Does X reduce Y in Z?", "Kalp yetersizliğinde SGLT2 inhibitörleri mortaliteyi azaltır mı?"); every value is a span of the query, nothing is translated. Abstracts are English, so a Turkish query term that does not appear in an abstract leaves that field "unknown" in cross-study matching instead of marking the studies as mismatched. PubMed itself is searched in English: write the search terms in English.
 - **Faithful estimates:** a non-inferiority or equivalence p-value is labelled as such and never read as a test for a difference; an analysis stratum named at the start of a sentence ("In the HBR stratum, …") is shown with each estimate; a number that is part of a compound word ("12-lead ECG") or the lower bound of a labelled interval ("95% CI for mean difference, 0.43-1.01") is not an estimate; a measure named once in a list ("ischaemic stroke (HR, 95% CI: 0.81, 0.68-0.96) and all-cause death (0.91, 0.86-0.96)") applies to each later group whose interval contains its value; an outcome qualifier ("ischaemic", "fatal", "major") is never dropped in translation, and an untranslated outcome is shown as the source term rather than as "not named".
-- **Report verification:** `report_verification.py` checks that every cited PMID is in the article set, every quoted source sentence is verbatim in that PMID's abstract, no RoB/GRADE rating is asserted and no causal wording is attached to a non-randomized study. Streamlit shows the status and version; exports carry it in a footer.
+- **Report verification:** `report_verification.py` checks supported citation/quotation formats, requires citations for clinical reports, flags unassessed RoB/GRADE ratings and observational causal wording. It is a limited automated source/format check, not proof of all claims or clinical validity. Both API routes and Streamlit use a common gate requiring eligible canonical PubMed records, excluding retracted/retraction-notice, failed or unverified citations; reports failing source or format verification are withheld. No eligible evidence is a separate nonclinical status. The search provenance preserves reported primary/supplemental counts; missing totals remain unknown. The Streamlit cache expires after ten minutes and a refresh invalidates previous report artifacts. Exports carry verification status and version.
 
 ### Validation
 

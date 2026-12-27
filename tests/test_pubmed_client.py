@@ -525,6 +525,7 @@ class TestPubMedClient(unittest.TestCase):
         mock_resp.status_code = 200
         mock_resp.json.return_value = {
             "message": {
+                "DOI": "10.1056/NEJMoa2107038",
                 "title": ["Empagliflozin Test Article"],
                 "author": [{"given": "Stefan", "family": "Anker"}],
                 "container-title": ["NEJM"],

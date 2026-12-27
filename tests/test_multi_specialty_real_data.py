@@ -213,7 +213,6 @@ class TestMultiSpecialtyFixtures(unittest.TestCase):
 
     @patch("report_generator.verify_citation")
     def test_infectious_disease_report_states_physician_review_not_done(self, mock_verify):
-        mock_verify.return_value = {"status": "verified", "verified": True, "reason": "match"}
         query = "Nirmatrelvir plus ritonavir in patients with non-hospitalized COVID-19"
         art_id = {
             "pmid": "35172054",
@@ -228,6 +227,10 @@ class TestMultiSpecialtyFixtures(unittest.TestCase):
                 "to nirmatrelvir plus ritonavir or placebo. "
                 "Hospitalization or death by day 28 differed (HR 0.12; 95% CI 0.06 to 0.24; p < 0.001)."
             ),
+        }
+        mock_verify.return_value = {
+            "status": "verified", "verified": True, "reason": "match", "pmid": art_id["pmid"],
+            "fetched_article": dict(art_id, valid=True),
         }
         report = UniversalEvidenceEngine().generate_synthesis_report(query, [art_id])
         self.assertEqual(report["status"], "success")

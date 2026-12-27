@@ -16,6 +16,7 @@ import pubmed_client
 import report_generator
 import specialty_matrix
 import evidence_guards  # [mrai-fixes]
+from privacy_guard import validate_research_query
 import pico_compat  # [mrai-fixes]
 import stat_direction  # [mrai-fixes]
 from effect_size_extractor import extract_effect_sizes, summarize_effects
@@ -119,8 +120,9 @@ def _maybe_prefer_high_level_evidence(
     enabled: bool,
     publication_type: Optional[str],
     run_search,
+    max_results: int,
 ) -> Dict[str, Any]:
-    """Prepend RCT/SR/MA hits for efficacy questions. Never removes primary hits."""
+    """Prefer higher-ranked hits, retaining explicit provenance and honoring the result cap."""
     if not enabled:
         return {"applied": False, "reason": "disabled"}
     if publication_type not in (None, "", "Tümü"):
@@ -146,19 +148,48 @@ def _maybe_prefer_high_level_evidence(
             "applied": False,
             "reason": "no_high_level_hits",
             "high_level_query": high_query,
+            "high_level_executed_query": high_res.get("query") or high_query,
+            "high_level_total_count": high_res.get("total_count"),
+            "high_level_pagination": high_res.get("pagination"),
+            "high_level_search_params": high_res.get("search_params"),
             "primary_count": len(primary),
         }
     merged = merge_ranked_articles(primary, high_articles)
-    search_res["articles"] = merged
+    selected = merged[:max_results]
+    search_res["articles"] = selected
     return {
         "applied": True,
         "reason": "efficacy_question",
         "high_level_query": high_query,
         "high_level_count": len(high_articles),
         "primary_count": len(primary),
-        "returned_count": len(merged),
+        "returned_count": len(selected),
+        "unique_candidate_count": len(merged),
+        "omitted_by_cap": len(merged) - len(selected),
+        "primary_total_count": search_res.get("total_count"),
+        "high_level_total_count": high_res.get("total_count"),
+        "high_level_executed_query": high_res.get("query") or high_query,
+        "high_level_pagination": high_res.get("pagination"),
+        "high_level_search_params": high_res.get("search_params"),
     }
 
+
+
+def require_canonical_verification(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Reject even nominal identity matches if canonical source contents are absent."""
+    checked = []
+    for result in results:
+        fetched = result.get("fetched_article") if isinstance(result, dict) else None
+        if not isinstance(result, dict) or (result.get("status") == "verified" and (
+                not isinstance(fetched, dict) or fetched.get("valid") is not True)):
+            checked.append({
+                "status": "unverified", "verified": False,
+                "reason": "missing_canonical_record",
+                "pmid": result.get("pmid") if isinstance(result, dict) else None,
+            })
+        else:
+            checked.append(result)
+    return checked
 
 class UniversalEvidenceEngine:
     """
@@ -203,8 +234,8 @@ class UniversalEvidenceEngine:
 
         When the question is about intervention efficacy and
         ``prefer_high_level_evidence`` is true, a second PubMed query restricted to
-        RCTs, systematic reviews, and meta-analyses is merged in front. Every
-        article from the first query is kept.
+        RCTs, systematic reviews, and meta-analyses is merged in front,
+        capped at max_results; omitted candidates are disclosed.
 
         Handles network or API errors gracefully without crashing.
         """
@@ -227,6 +258,11 @@ class UniversalEvidenceEngine:
                     "fallback_to_original": False,
                 },
             }
+
+        try:
+            validate_research_query(query)
+        except ValueError as exc:
+            return {"status": "error", "error": str(exc), "articles": [], "total_count": None}
 
         try:
             enhancement = specialty_matrix.enhance_query_with_specialty(
@@ -329,6 +365,7 @@ class UniversalEvidenceEngine:
             enabled=prefer_high_level_evidence,
             publication_type=publication_type,
             run_search=_run_search,
+            max_results=max_results,
         )
         raw_articles = search_res.get("articles", [])
         verified_articles = []
@@ -374,13 +411,13 @@ class UniversalEvidenceEngine:
         return {
             "status": "success",
             "query": query,
-            "executed_query": search_query,
+            "executed_query": search_res.get("query") or search_query,
             "query_enhancement": enhancement,
             "evidence_ranking": evidence_ranking,
             "search_date": search_res.get("search_date"),
             "search_params": search_res.get("search_params"),
             "pagination": search_res.get("pagination"),
-            "total_count": search_res.get("total_count", 0),
+            "total_count": search_res.get("total_count"),
             "articles": verified_articles,
             "verification_summaries": verification_summaries
         }
@@ -735,9 +772,35 @@ class UniversalEvidenceEngine:
             }
 
         try:
-            audit_res = report_generator.perform_red_team_audit(
+            validate_research_query(query)
+        except ValueError as exc:
+            return {"status": "error", "error": str(exc), "report_markdown": "", "report_html": "", "audit": {}}
+
+        try:
+            original_audit = report_generator.perform_red_team_audit(
                 query, articles, verification_results=verification_results
             )
+            # Only independently verified, canonical PubMed records enter synthesis.
+            results = require_canonical_verification(original_audit["verification_results"])
+            articles, excluded = evidence_guards.filter_eligible_articles(articles, results)
+            excluded_indices = {item["index"] for item in excluded}
+            selected_verification = [r for index, r in enumerate(results) if index not in excluded_indices]
+            audit_res = report_generator.perform_red_team_audit(query, articles, verification_results=selected_verification)
+            audit_res["excluded_sources"] = excluded
+            audit_res["original_citation_integrity"] = original_audit["citation_integrity"]
+            if not articles:
+                return {
+                    "status": "no_eligible_evidence",
+                    "query": query,
+                    "error": "Doğrulanmış uygun kaynak bulunamadı; klinik sentez oluşturulmadı.",
+                    "report_markdown": "# Sonuç Bulunamadı — Klinik kanıt raporu değildir.\n\n"
+                    "Doğrulanmış uygun kaynak bulunamadı. Bu, klinik etkinlik veya güvenlik kanıtı değildir.",
+                    "report_html": "",
+                    "audit": audit_res,
+                    "excluded_sources": excluded,
+                }
+            search_metadata = dict(search_metadata or {})
+            search_metadata["excluded_sources"] = excluded
 
             report_md = report_generator.generate_turkish_evidence_report(
                 query=query,
@@ -757,17 +820,31 @@ class UniversalEvidenceEngine:
 
             studies, relation_summary = evidence_model.build_studies(articles, query)
             report_check = report_verification.verify_report(report_md, studies)
+            quality_qc = report_generator.validate_clinical_report_quality(report_md)
+            if (report_check.get("status") not in (report_verification.STATUS_OK, report_verification.STATUS_WARN)
+                    or not quality_qc.get("valid")):
+                return {
+                    "status": "quarantined",
+                    "error": "Rapor kaynak veya kalite denetiminden geçmedi; klinik rapor olarak sunulmadı.",
+                    "report_verification": report_check,
+                    "quality_control": quality_qc,
+                    "audit": audit_res,
+                    "excluded_sources": excluded,
+                    "report_markdown": "",
+                    "report_html": "",
+                }
             # The on-screen report stays as generated; downloads carry the verification footer.
             report_md_export = report_md + report_verification.render_verification_footer(report_check, APP_VERSION)
 
             html_report = report_generator.generate_html_report(query, articles, report_md_export, audit=audit_res)
             pico = report_generator.extract_pico(query)
             cross_comp = self.compare_cross_article_findings(articles, query)
-            quality_qc = report_generator.validate_clinical_report_quality(report_md)
-
             return {
                 "status": "success",
                 "query": query,
+                "eligible_articles": articles,
+                "excluded_sources": excluded,
+                "search_metadata": search_metadata,
                 "pico": pico,
                 "cross_comparison": cross_comp,
                 "report_markdown": report_md,

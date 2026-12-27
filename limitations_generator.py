@@ -1,11 +1,11 @@
 """
 limitations_generator.py — Dinamik sınırlılık bölümü.
 """
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 def generate_limitations(records: List[Dict],
                          search_query: str = "",
-                         total_hits: int = 0) -> str:
+                         total_hits: Optional[int] = None) -> str:
     """Limitations that follow from the search itself.
 
     Geography, RoB 2 ratings, and funnel-plot results are not stated unless the
@@ -14,12 +14,17 @@ def generate_limitations(records: List[Dict],
     """
     lines = ["## Sınırlılıklar", ""]
     n = len(records)
-    hits = total_hits if total_hits else n
-
+    # The selected/retrieved count is not the search universe. A missing count
+    # must remain unknown; an explicitly reported zero is a genuine count.
+    count_text = (
+        f"ana arama için bildirilen toplam eşleşme **{total_hits}** idi."
+        if isinstance(total_hits, int) and not isinstance(total_hits, bool) and total_hits >= 0
+        else "ana arama için toplam eşleşme sayısı bilinmiyor."
+    )
     lines.append(
-        "- Bu sentez **%d** PubMed kaydı üzerinden üretildi; aynı aramada bildirilen "
-        "toplam eşleşme **%d** idi. Sistematik derleme değildir; kayıtlar bir dahil "
-        "etme/hariç tutma protokolüyle elenmemiştir." % (n, hits)
+        f"- Bu sentez **{n}** PubMed kaydı üzerinden üretildi; {count_text} "
+        "Sistematik derleme değildir; kayıtlar bir dahil etme/hariç tutma "
+        "protokolüyle elenmemiştir."
     )
     lines.append(
         "- Tam metin değerlendirmesi yapılmadı. Sayılar, tasarım ve sınırlılık "

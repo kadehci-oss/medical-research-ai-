@@ -6,6 +6,8 @@ from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
 import requests
 from typing import List, Dict, Any, Optional
+from urllib.parse import quote, unquote
+from privacy_guard import validate_research_query
 from evidence_guards import fill_date_range  # [mrai-fixes]
 
 logger = logging.getLogger(__name__)
@@ -285,9 +287,12 @@ def _pagination_metadata(
     id_count: int = 0,
     returned_count: int = 0,
     result_available: bool = True,
+    fetched_id_count: Optional[int] = None,
 ) -> Dict[str, Any]:
     next_offset = retstart + id_count
     has_more = next_offset < total_count
+    fetched_count = returned_count if fetched_id_count is None else fetched_id_count
+    records_complete = fetched_count == id_count
     return {
         "retstart": retstart,
         "requested_page_size": requested_page_size,
@@ -296,8 +301,10 @@ def _pagination_metadata(
         "returned_count": returned_count,
         "total_count": total_count,
         "has_more": has_more,
-        "truncated": has_more,
-        "complete_result_set": result_available and retstart == 0 and not has_more,
+        "truncated": has_more or not records_complete,
+        "fetched_id_count": fetched_count,
+        "missing_record_count": max(0, id_count - fetched_count),
+        "complete_result_set": result_available and retstart == 0 and next_offset == total_count and records_complete,
         "next_retstart": (next_offset if id_count > 0 and has_more
                           and next_offset < MAX_ESEARCH_RESULT_WINDOW else None),
         "limit_applied": page_size < requested_page_size or has_more,
@@ -358,7 +365,16 @@ def search_pubmed(
             "query": query,
             "search_date": search_date_str,
             "search_params": search_params_summary,
-            "pagination": _pagination_metadata(requested_retstart, requested_page_size, effective_page_size, 0)
+            "pagination": _pagination_metadata(requested_retstart, requested_page_size, effective_page_size, 0, result_available=False)
+        }
+
+    try:
+        validate_research_query(query)
+    except ValueError as exc:
+        return {
+            "articles": [], "total_count": 0, "query": "", "search_date": search_date_str,
+            "search_params": search_params_summary, "error": str(exc),
+            "pagination": _pagination_metadata(requested_retstart, requested_page_size, effective_page_size, 0, result_available=False),
         }
 
     term = query.strip()
@@ -423,8 +439,10 @@ def search_pubmed(
                 "error": "PubMed arama isteği işlenemedi. Sorgu biçimini kontrol edin veya daha sonra tekrar deneyin."
             }
 
-        id_list = esearch_result.get("idlist", [])
-        total_count = int(esearch_result.get("count", "0"))
+        id_list = esearch_result.get("idlist")
+        total_count = int(esearch_result["count"])
+        if not isinstance(id_list, list) or total_count < 0 or any(not isinstance(identifier, str) or not identifier.isascii() or not identifier.isdigit() for identifier in id_list):
+            raise ValueError("Malformed PubMed search response")
 
         if not id_list:
             return {
@@ -448,6 +466,9 @@ def search_pubmed(
         fetch_response.raise_for_status()
 
         raw_articles = parse_pubmed_xml(fetch_response.text)
+        requested_ids = set(id_list)
+        raw_articles = [art for art in raw_articles if art.get("pmid") in requested_ids]
+        fetched_id_count = len({art.get("pmid") for art in raw_articles})
 
         # Deduplicate articles by PMID and DOI
         seen_pmids = set()
@@ -478,7 +499,7 @@ def search_pubmed(
             "search_params": search_params_summary,
             "pagination": _pagination_metadata(requested_retstart, requested_page_size,
                                                effective_page_size, total_count, len(id_list),
-                                               len(deduped_articles))
+                                               len(deduped_articles), fetched_id_count=fetched_id_count)
         }
 
     except Exception as e:
@@ -501,12 +522,13 @@ def verify_pmid(pmid: str) -> Dict[str, Any]:
     The E-utilities request includes ``tool`` and adds ``email`` and ``api_key``
     only when ``NCBI_EMAIL`` and ``NCBI_API_KEY`` are configured.
     """
-    clean_pmid = pmid.strip().lower().replace("pmid:", "").strip()
-    if not clean_pmid.isdigit():
+    clean_pmid = str(pmid or "").strip().lower().removeprefix("pmid:").strip()
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", clean_pmid):
         return {
             "valid": False,
-            "pmid": pmid,
-            "error": "Geçersiz PMID formatı. PMID yalnızca rakamlardan oluşmalıdır."
+            "pmid": "",
+            "reason": "invalid_pmid",
+            "error": "Geçersiz PMID formatı. PMID yalnızca rakamlardan oluşmalıdır (1–9 basamak)."
         }
 
     efetch_params = {
@@ -549,14 +571,29 @@ def normalize_title(title: Optional[str]) -> str:
     return " ".join(clean.lower().split())
 
 
-def normalize_doi(doi: Optional[str]) -> str:
-    """Normalizes DOI for comparison by stripping URL prefixes, 'doi:' prefix, whitespace, and lowercasing."""
-    if not doi:
+def _clean_doi(doi: Optional[str]) -> str:
+    """Extract a DOI without guessing or silently discarding URL query text."""
+    if not isinstance(doi, str):
         return ""
-    clean = str(doi).strip()
-    clean = re.sub(r"^https?://(dx\.)?doi\.org/", "", clean, flags=re.IGNORECASE)
-    clean = re.sub(r"^doi:\s*", "", clean, flags=re.IGNORECASE).strip()
-    return clean.lower()
+    clean = re.sub(r"^doi:\s*", "", doi.strip(), flags=re.IGNORECASE)
+    prefix = re.match(r"^https?://(?:dx\.)?doi\.org/", clean, flags=re.IGNORECASE)
+    if prefix:
+        clean = clean[prefix.end():]
+        if "?" in clean or "#" in clean:
+            return ""
+        clean = unquote(clean, errors="replace")
+    # DOI suffixes are broader than journal-specific CrossRef patterns. Reject
+    # whitespace, controls, unquoted-search delimiters, and path dot segments.
+    if not re.fullmatch(r'10\.[0-9]{4,9}/[^\s"\\\x00-\x1f\x7f\ufffd]+', clean):
+        return ""
+    if any(part in {".", ".."} for part in clean.split("/")):
+        return ""
+    return clean
+
+
+def normalize_doi(doi: Optional[str]) -> str:
+    """Return a lowercase valid DOI for exact comparison, or an empty string."""
+    return _clean_doi(doi).lower()
 
 
 def verify_citation(citation: Dict[str, Any]) -> Dict[str, Any]:
@@ -574,13 +611,13 @@ def verify_citation(citation: Dict[str, Any]) -> Dict[str, Any]:
         }
 
     raw_pmid = str(citation.get("pmid") or "").strip()
-    clean_pmid = raw_pmid.lower().replace("pmid:", "").strip()
+    clean_pmid = raw_pmid.lower().removeprefix("pmid:").strip()
 
-    if not clean_pmid or not clean_pmid.isdigit():
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", clean_pmid):
         return {
             "status": "rejected",
             "verified": False,
-            "pmid": raw_pmid,
+            "pmid": "",
             "reason": "missing_or_invalid_pmid",
             "error": "Geçersiz veya eksik PMID formatı."
         }
@@ -626,7 +663,10 @@ def verify_citation(citation: Dict[str, Any]) -> Dict[str, Any]:
     if input_doi and str(input_doi).strip():
         norm_input_doi = normalize_doi(str(input_doi))
         norm_fetched_doi = normalize_doi(fetched.get("doi", ""))
-        if norm_input_doi and not norm_fetched_doi:
+        if not norm_input_doi:
+            return {"status": "rejected", "verified": False, "pmid": clean_pmid,
+                    "reason": "invalid_doi", "error": "Geçersiz DOI formatı."}
+        if not norm_fetched_doi:
             return {
                 "status": "unverified",
                 "verified": False,
@@ -660,23 +700,33 @@ def verify_doi(doi: str) -> Dict[str, Any]:
     The CrossRef request uses the same configurable User-Agent as NCBI calls.
     ``NCBI_API_KEY`` is sent only on E-utilities requests, not to CrossRef.
     """
-    clean_doi = doi.strip()
-    clean_doi = re.sub(r"^https?://(dx\.)?doi\.org/", "", clean_doi, flags=re.IGNORECASE)
-    clean_doi = re.sub(r"^doi:\s*", "", clean_doi, flags=re.IGNORECASE).strip()
-
+    clean_doi = _clean_doi(doi)
     if not clean_doi:
-        return {
-            "valid": False,
-            "doi": doi,
-            "error": "Geçersiz DOI formatı."
-        }
+        return {"valid": False, "doi": "", "error": "Geçersiz DOI formatı."}
+    try:
+        validate_research_query(clean_doi)
+    except ValueError as exc:
+        return {"valid": False, "doi": "", "error": str(exc)}
+    normalized = normalize_doi(clean_doi)
+
+    pubmed_incomplete = False
+
+    def matching_pubmed_article():
+        nonlocal pubmed_incomplete
+        result = search_pubmed(f'"{clean_doi}"[Location ID] OR "{clean_doi}"[AID]', max_results=10)
+        pubmed_incomplete = bool(result.get("error")) or result.get("pagination", {}).get("complete_result_set") is False
+        return next((art for art in result.get("articles", [])
+                     if normalize_doi(art.get("doi")) == normalized), None)
 
     # First try CrossRef API
-    crossref_url = f"{CROSSREF_API_URL}{clean_doi}"
+    crossref_url = f"{CROSSREF_API_URL}{quote(clean_doi, safe='/')}"
+    crossref_incomplete = False
     try:
         response = _get_with_retry(crossref_url, timeout=10)
         if response.status_code == 200:
             data = response.json().get("message", {})
+            if normalize_doi(data.get("DOI")) != normalized:
+                raise ValueError("CrossRef DOI identity mismatch")
             title_list = data.get("title", [])
             title = title_list[0] if title_list else "Başlık bulunamadı"
 
@@ -696,13 +746,12 @@ def verify_doi(doi: str) -> Dict[str, Any]:
                 year = str(published["date-parts"][0][0])
 
             # Try to check if PubMed has this DOI as well
-            pubmed_search = search_pubmed(f"{clean_doi}[Location ID] OR {clean_doi}[AID]", max_results=1)
+            pm_article = matching_pubmed_article()
             pmid = None
             pubmed_url = None
             abstract = "Özet CrossRef API üzerinden sağlanmıyor."
             pub_types = []
-            if pubmed_search.get("articles"):
-                pm_article = pubmed_search["articles"][0]
+            if pm_article:
                 pmid = pm_article.get("pmid")
                 pubmed_url = pm_article.get("pubmed_url")
                 pub_types = pm_article.get("publication_types", [])
@@ -719,21 +768,25 @@ def verify_doi(doi: str) -> Dict[str, Any]:
                 "publication_types": pub_types,
                 "pmid": pmid,
                 "pubmed_url": pubmed_url,
-                "doi_url": f"https://doi.org/{clean_doi}",
+                "doi_url": f"https://doi.org/{quote(clean_doi, safe='/')}",
                 "abstract": abstract
             }
+        crossref_incomplete = response.status_code != 404
     except Exception:
-        pass
+        crossref_incomplete = True
 
     # Fallback search PubMed directly for the DOI
-    pubmed_search = search_pubmed(f"{clean_doi}[Location ID] OR {clean_doi}[AID]", max_results=1)
-    if pubmed_search.get("articles"):
-        article = pubmed_search["articles"][0]
-        article["valid"] = True
-        return article
+    article = matching_pubmed_article()
+    if article:
+        return {**article, "valid": True}
+
+    if crossref_incomplete or pubmed_incomplete:
+        return {"valid": False, "doi": clean_doi, "reason": "upstream_error",
+                "error": "DOI doğrulaması tamamlanamadı; kaynak servis daha sonra tekrar denenmeli."}
 
     return {
         "valid": False,
         "doi": clean_doi,
+        "reason": "not_found",
         "error": f"DOI '{clean_doi}' ne CrossRef ne de PubMed veritabanında doğrulanamadı."
     }

@@ -6306,6 +6306,20 @@ def _format_cross_study_comparison(articles: List[Dict[str, Any]], pico: Optiona
     return "\n".join(lines)
 
 
+def _eligible_report_records(articles, audit=None):
+    from evidence_guards import filter_eligible_articles
+    results = audit.get("verification_results") if audit is not None else None
+    return filter_eligible_articles(articles, results)
+
+
+def _exclusion_notice(excluded):
+    if not excluded:
+        return ""
+    return (f"**Kaynak uygunluk kontrolü:** {len(excluded)} kayıt doğrulama, geri çekilme "
+            "veya mükerrer kayıt kontrolü nedeniyle klinik sentezden çıkarıldı. "
+            "Bu kayıtların sonuçları kullanılmadı.\n\n")
+
+
 def generate_rule_based_turkish_report(
     query: str,
     articles: List[Dict[str, Any]],
@@ -6317,6 +6331,8 @@ def generate_rule_based_turkish_report(
     today_str = datetime.date.today().strftime("%Y-%m-%d")
     search_date_str = (search_metadata or {}).get("search_date") or today_str
 
+    articles, excluded = _eligible_report_records(articles, audit)
+    exclusion_notice = _exclusion_notice(excluded or (search_metadata or {}).get("excluded_sources", []))
     if not articles:
         return f"""# 📑 Türkçe Klinik Araştırma Raporu
 
@@ -6328,7 +6344,8 @@ def generate_rule_based_turkish_report(
 ---
 
 ### ⚠️ Sonuç Bulunamadı
-Aranan klinik sorgu için doğrulanan PubMed veritabanında kriterlere uygun makale bulunamamıştır.
+{exclusion_notice}Aranan klinik sorgu için senteze uygun doğrulanmış makale bulunamamıştır.
+Bu sonuç, literatürde kanıt bulunmadığı anlamına gelmez.
 Lütfen arama terimlerini veya filtreleri genişleterek tekrar deneyiniz.
 """
 
@@ -6339,6 +6356,8 @@ Lütfen arama terimlerini veya filtreleri genişleterek tekrar deneyiniz.
     report = []
     report.append("# 📑 Türkçe Klinik Araştırma Raporu\n")
     report.append(f"{EXPERT_PHYSICIAN_REVIEW_LINE}\n")
+    if exclusion_notice:
+        report.append(exclusion_notice)
 
     # 1. Klinik Araştırma Sorusu
     report.append("## 1. Klinik Araştırma Sorusu")
@@ -6371,6 +6390,15 @@ Lütfen arama terimlerini veya filtreleri genişleterek tekrar deneyiniz.
     report.append("- **Veri Kaynağı:** NCBI PubMed E-utilities (`esearch` / `efetch`) API & CrossRef REST API")
     report.append(f"- **Arama İfadesi:** `{query}`")
     report.append(f"- **İncelenen Toplam Makale Sayısı:** {total_articles}")
+    meta = (search_metadata or {}).get("evidence_ranking") or search_metadata or {}
+    # Keep PubMed's search totals distinct from the number of eligible records.
+    for key, label in (
+        ("primary_total_count", "Ana arama bildirilen toplam eşleşme"),
+        ("high_level_total_count", "Ek arama bildirilen toplam eşleşme"),
+        ("omitted_by_cap", "Kayıt sınırı nedeniyle alınmayan kayıt"),
+    ):
+        if meta.get(key) is not None:
+            report.append(f"- **{label}:** {meta[key]}")
     report.append("- **Kapsam:** Bu çıktı, belirtilen PubMed sorgusundan seçilen sonuçların özet-temelli araştırma sentezidir; sistematik derleme veya kapsamlı tarama değildir. Tam arama stratejisi ve tüm kayıtların uygunluk taraması yapılmamıştır.\n")
     # Search-plan proposal as a sub-heading of section 3 (a new numbered section would break the
     # 13-section contract checked by validate_clinical_report_quality). The executed-search facts
@@ -6656,9 +6684,9 @@ Lütfen arama terimlerini veya filtreleri genişleterek tekrar deneyiniz.
 
     rep_text = "\n".join(report)
     total_hits = (
-        search_metadata.get("total_count", len(articles))
+        search_metadata.get("total_count")
         if isinstance(search_metadata, dict)
-        else len(articles)
+        else None
     )
     rep_text = augment_report_with_limitations(rep_text, articles, query, total_hits)
     return rep_text
@@ -6679,6 +6707,12 @@ def generate_llm_turkish_report(
         return "*(OpenAI'ye veri aktarımı için açık onay verilmedi; bu rapor yerel kural tabanlı yöntemle üretildi.)*\n\n" + rule_report
     if not OpenAI:
         return generate_rule_based_turkish_report(query, articles, search_metadata=search_metadata, audit=audit)
+
+    source_articles = articles
+    articles, excluded = _eligible_report_records(articles, audit)
+    if not articles:
+        return generate_rule_based_turkish_report(query, source_articles, search_metadata=search_metadata, audit=audit)
+    local_report = generate_rule_based_turkish_report(query, source_articles, search_metadata=search_metadata, audit=audit)
 
     context_blocks = []
     for idx, art in enumerate(articles, 1):
@@ -6783,13 +6817,17 @@ def generate_llm_turkish_report(
             and "GRADE Değerlendirilmedi" in llm_report
             and re.search(r"\babstract\b|öze[tt]", llm_report, re.IGNORECASE) is not None
         )
-        if not llm_report or not quality.get("valid") or not required_disclosures_present or not cited_pmids.issubset(allowed_pmids):
-            rule_report = generate_rule_based_turkish_report(
-                query, articles, search_metadata=search_metadata, audit=audit
-            )
+        # PMID membership is not evidence that a generated clinical assertion
+        # is true. Until semantic entailment can be independently validated,
+        # only accept an unchanged local report (whitespace differences allowed).
+        if (not llm_report or not quality.get("valid") or not required_disclosures_present
+                or not cited_pmids or not cited_pmids.issubset(allowed_pmids)
+                or "Sonuç Bulunamadı" in llm_report
+                or " ".join(llm_report.split()) != " ".join(local_report.split())):
             return (
-                "*(LLM çıktısı rapor yapısı, zorunlu uyarılar veya kaynak PMID kontrolünü geçemedi; "
-                "kural tabanlı rapor üretildi.)*\n\n" + rule_report
+                "*(LLM çıktısındaki klinik ifadelerin kaynak desteği bağımsız doğrulanamadı; "
+                "kural tabanlı rapor kullanıldı. OpenAI'ye sorgu ve makale bilgileri gönderildi.)*\n\n"
+                + local_report
             )
 
         data_note = (
@@ -6799,7 +6837,7 @@ def generate_llm_turkish_report(
         return llm_report + data_note
     except Exception as exc:
         logger.warning("LLM report generation failed (%s)", type(exc).__name__)
-        rule_report = generate_rule_based_turkish_report(query, articles, search_metadata=search_metadata, audit=audit)
+        rule_report = local_report
         transmission_note = (
             "\n\n---\n\n**LLM veri aktarımı:** OpenAI sentezi etkinleştirildi. İstek başarısız olduğundan, "
             "sorgu ve makale bilgilerinin OpenAI'ye aktarılıp aktarılmadığı bu rapordan doğrulanamaz."
@@ -6832,11 +6870,13 @@ def generate_turkish_evidence_report(
         report = generate_rule_based_turkish_report(query, articles, search_metadata=search_metadata, audit=audit)
 
     total_hits = (
-        search_metadata.get("total_count", len(articles))
+        search_metadata.get("total_count")
         if isinstance(search_metadata, dict)
-        else len(articles)
+        else None
     )
-    report = augment_report_with_limitations(report, articles, query, total_hits)
+    eligible_articles, _ = _eligible_report_records(articles, audit)
+    if eligible_articles:
+        report = augment_report_with_limitations(report, eligible_articles, query, total_hits)
     return report
 
 
@@ -7014,7 +7054,7 @@ def build_evidence_table(records):
 
 # [EVIDENCE_LAYER] auto-function
 def augment_report_with_limitations(report_text: str, records: list,
-                                   search_query: str = "", total_hits: int = 0) -> str:
+                                   search_query: str = "", total_hits: Optional[int] = None) -> str:
     """Mevcut rapor metnine dinamik sınırlılık bölümünü ekler."""
     if "## Sınırlılıklar" in report_text:
         return report_text

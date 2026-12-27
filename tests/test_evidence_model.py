@@ -474,9 +474,9 @@ class TestReportVerification(unittest.TestCase):
                 self.assertEqual(result["quotes_checked"], 1)
                 self.assertEqual(len(result["quotes_failed"]), 1)
 
-    def test_causal_wording_on_observational_line_warns(self):
+    def test_causal_wording_on_observational_line_fails(self):
         result = rv.verify_report("Metformin mortaliteyi azalttı (PMID: 41208045).", self._studies())
-        self.assertEqual(result["status"], rv.STATUS_WARN)
+        self.assertEqual(result["status"], rv.STATUS_FAIL)
         self.assertEqual(len(result["causal_language_hits"]), 1)
 
     def test_footer_shows_version_and_status(self):

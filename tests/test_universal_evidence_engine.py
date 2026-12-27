@@ -91,6 +91,14 @@ class TestUniversalEvidenceEngine(unittest.TestCase):
 
     def setUp(self):
         self.engine = UniversalEvidenceEngine()
+        # Synthetic examples are not live PubMed citations. Simulate a canonical
+        # fetch for these fixtures rather than silently allowing failed verification.
+        verifier = patch("report_generator.verify_citation", side_effect=lambda article: {
+            "status": "verified", "verified": True, "reason": "match", "pmid": article["pmid"],
+            "fetched_article": {"valid": True, **article},
+        })
+        verifier.start()
+        self.addCleanup(verifier.stop)
 
     # --- 1. Cardiology Tests ---
     def test_cardiology_parameter_extraction_and_synthesis(self):
@@ -485,6 +493,20 @@ class TestUniversalEvidenceEngine(unittest.TestCase):
         self.assertIn("SGLT2 inhibitors vs placebo in HFpEF", second_query)
 
     @patch("universal_evidence_engine.pubmed_client.search_pubmed")
+    def test_merged_results_respect_requested_cap_and_disclose_counts(self, mock_search):
+        review = dict(CARDIOLOGY_ARTICLES[0], pmid="90001", publication_types=["Review"])
+        trial = dict(CARDIOLOGY_ARTICLES[0], pmid="90002")
+        mock_search.side_effect = [
+            {"articles": [review], "total_count": 20, "pagination": {"returned_count": 1}},
+            {"articles": [trial], "total_count": 5, "pagination": {"returned_count": 1}},
+        ]
+        res = self.engine.search_and_verify("SGLT2 inhibitors versus placebo", max_results=1)
+        self.assertEqual([article["pmid"] for article in res["articles"]], ["90002"])
+        self.assertEqual(res["evidence_ranking"]["omitted_by_cap"], 1)
+        self.assertEqual(res["evidence_ranking"]["high_level_total_count"], 5)
+        self.assertEqual(res["total_count"], 20)
+
+    @patch("universal_evidence_engine.pubmed_client.search_pubmed")
     def test_background_question_does_not_add_evidence_filter(self, mock_search):
         mock_search.return_value = {
             "articles": [{
@@ -511,7 +533,7 @@ class TestUniversalEvidenceEngine(unittest.TestCase):
 
     def test_synthesis_with_no_articles(self):
         synth = self.engine.generate_synthesis_report("Rare medical condition", [])
-        self.assertEqual(synth["status"], "success")
+        self.assertEqual(synth["status"], "no_eligible_evidence")
         self.assertIn("Sonuç Bulunamadı", synth["report_markdown"])
 
 
