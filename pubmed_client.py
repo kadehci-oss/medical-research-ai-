@@ -226,6 +226,20 @@ def parse_pubmed_xml(xml_content: str) -> List[Dict[str, Any]]:
                 if pt_text:
                     pub_types.append(pt_text)
 
+        # Forward publication notices; inverse relations describe another article.
+        notices = []
+        for item in medline.findall("CommentsCorrectionsList/CommentsCorrections"):
+            kind = item.get("RefType", "")
+            if kind in {"ErratumIn", "RetractionIn", "ExpressionOfConcernIn"}:
+                notices.append({"type": kind, "pmid": _get_element_text(item.find("PMID"))})
+        types = {value.casefold() for value in pub_types}
+        if "retracted publication" in types or any(n["type"] == "RetractionIn" for n in notices):
+            publication_status = "retracted"
+        elif notices or types.intersection({"retraction of publication", "published erratum", "expression of concern"}):
+            publication_status = "review_required"
+        else:
+            publication_status = "no_notice_found"
+
         # Extract Abstract
         abstract_parts = []
         abstract_elem = article.find("Abstract")
@@ -268,6 +282,8 @@ def parse_pubmed_xml(xml_content: str) -> List[Dict[str, Any]]:
             "journal": journal_title or "Dergisi belirtilmemiş",
             "pub_year": pub_year or "Tarih belirtilmemiş",
             "publication_types": pub_types,
+            "publication_notices": notices,
+            "publication_status": publication_status,
             "abstract": abstract,
             "doi": doi,
             "pubmed_url": pubmed_url,
