@@ -26,3 +26,7 @@ Kaynak: https://github.com/obra/superpowers (özellikle verification-before-comp
 - Nemotron bağımsız protokol incelemesi koşullu kabul; kaynak kodu veya klinik validasyon değil. Tarama çalıştırılmış ve başarısız olmuştur.
 - Kabul: canlı test sonuçları, sıfır bilinen bağımlılık açığı, bağımsız kod incelemesi ve insan onayı. Klinik iddia-kaynak uyumu ayrıca değerlendirilir.
 - CI kaydı: https://github.com/kadehci-oss/medical-research-ai-/actions/runs/53193667447
+
+## Harici canlı PubMed çapraz kontrolü (2027-01-01)
+PubCrawl search_pubmed ile dört kayıt dosyasındaki 75 benzersiz PMID sorgulandı. 75 kayıt döndü; PMID, normalize başlık ve DOI 75/75 eşleşti. Başlık karşılaştırması Unicode NFKC, küçük harf ve harf/rakam dışı karakterlerin kaldırılmasıyla yapıldı; DOI küçük harf ve URL öneki normalizasyonuyla karşılaştırıldı. Bu, uygulamanın kendi verify_pmid fonksiyonunun veya altı canlı pytest testinin çalıştırılması değildir.
+Beş erratum bildirimi: 36129693→36350317; 36041474→36641196; 25517348→NEJM 2015;372:394 (düzeltme PMID dönmedi); 39826968→39922672; 39652885→41405878. Dönen kayıtlarda geri çekilme işareti yok. Düzeltmelerin klinik etkisi henüz incelenmedi. Güvenlik ve canlı uygulama testleri kapıları açık kalır.
