@@ -30,3 +30,10 @@ Kaynak: https://github.com/obra/superpowers (özellikle verification-before-comp
 ## Harici canlı PubMed çapraz kontrolü (2027-01-01)
 PubCrawl search_pubmed ile dört kayıt dosyasındaki 75 benzersiz PMID sorgulandı. 75 kayıt döndü; PMID, normalize başlık ve DOI 75/75 eşleşti. Başlık karşılaştırması Unicode NFKC, küçük harf ve harf/rakam dışı karakterlerin kaldırılmasıyla yapıldı; DOI küçük harf ve URL öneki normalizasyonuyla karşılaştırıldı. Bu, uygulamanın kendi verify_pmid fonksiyonunun veya altı canlı pytest testinin çalıştırılması değildir.
 Beş erratum bildirimi: 36129693→36350317; 36041474→36641196; 25517348→NEJM 2015;372:394 (düzeltme PMID dönmedi); 39826968→39922672; 39652885→41405878. Dönen kayıtlarda geri çekilme işareti yok. Düzeltmelerin klinik etkisi henüz incelenmedi. Güvenlik ve canlı uygulama testleri kapıları açık kalır.
+
+## Erratum ön incelemesi (2027-01-01)
+- 36129693: tablo yuvarlama ve dipnot düzeltmeleri; https://doi.org/10.1001/jamacardio.2022.4032
+- 25517348: başlangıç mRS tablo kategorisi eşitsizlik yönü düzeltilmiş; https://doi.org/10.1056/NEJMx140064
+- 39652885: noninferiority yöntem açıklaması ve eFigure 3 ilk grafik verileri düzeltilmiş; https://doi.org/10.1001/jama.2025.25495
+- 36041474 ve 39826968: düzeltme kaydı mevcut, tam metin erişilemedi; https://doi.org/10.1016/S0140-6736(23)00018-1 ve https://doi.org/10.1016/S0140-6736(25)00206-5
+- Beş kaydın klinik etki büyüklükleri ve sonuç yorumları için nihai doğrulama yapılmadı. Düzeltme bildirimi geri çekilme değildir. Düzeltme kapsamı belirsizse insan incelemesi gerektirir; otomatik klinik onay verilmez.
