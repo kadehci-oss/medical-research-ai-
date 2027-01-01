@@ -18,3 +18,11 @@ Mevcut AGENTS.md kuralları önceliklidir.
 - Uydurma kaynak, kaynakla desteklenmeyen iddia ve hassas veri aktarımı engellenmeli.
 
 Kaynak: https://github.com/obra/superpowers (özellikle verification-before-completion).
+
+## 2027-01-01 doğrulama kaydı
+- CI 53193667447: Python 3.11 ve 3.12 ayrı ayrı 1234 passed, 6 skipped; pip check başarılı.
+- Atlanan testler: test_live_pubmed_design_regression.py (5), test_pubmed_source_verification.py (1). RUN_LIVE_PUBMED=1 ile ayrı çalıştırılmalı; 75 PMID başlık/DOI eşleşmesi dahil. Henüz canlı sonuç yok.
+- pip-audit başarısız: Pillow 13.0.0, CVE-2026-137940; düzeltme sürümü taramada boş. Güvenlik kapısı açık kalır, birleştirme yapılmaz.
+- Nemotron bağımsız protokol incelemesi koşullu kabul; kaynak kodu veya klinik validasyon değil. Tarama çalıştırılmış ve başarısız olmuştur.
+- Kabul: canlı test sonuçları, sıfır bilinen bağımlılık açığı, bağımsız kod incelemesi ve insan onayı. Klinik iddia-kaynak uyumu ayrıca değerlendirilir.
+- CI kaydı: https://github.com/kadehci-oss/medical-research-ai-/actions/runs/53193667447
