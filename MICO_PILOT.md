@@ -37,3 +37,9 @@ Beş erratum bildirimi: 36129693→36350317; 36041474→36641196; 25517348→NEJ
 - 39652885: noninferiority yöntem açıklaması ve eFigure 3 ilk grafik verileri düzeltilmiş; https://doi.org/10.1001/jama.2025.25495
 - 36041474 ve 39826968: düzeltme kaydı mevcut, tam metin erişilemedi; https://doi.org/10.1016/S0140-6736(23)00018-1 ve https://doi.org/10.1016/S0140-6736(25)00206-5
 - Beş kaydın klinik etki büyüklükleri ve sonuç yorumları için nihai doğrulama yapılmadı. Düzeltme bildirimi geri çekilme değildir. Düzeltme kapsamı belirsizse insan incelemesi gerektirir; otomatik klinik onay verilmez.
+
+## Yayın düzeltmesi ve geri çekilme kabul kriterleri
+- PMID 36641196 ve 39922672 PubMed üzerinden tekrar doğrulandı; düzeltme içeriği ve klinik etkisi doğrulanamadı.
+- Önerilen uygulama davranışı: geri çekilmiş yayın klinik kanıt sentezinden dışlanır; endişe bildirimi veya incelenmemiş erratum insan incelemesine yönlendirilir; ağ hatası ya da eksik metadata 'doğrulanamadı' olarak gösterilir, temiz kayıt sayılmaz.
+- Sentetik regresyon senaryoları: temiz kayıt, erratum, geri çekilme, endişe bildirimi, bağlantı hatası. Her senaryoda kaynak kimliği ve klinik destek durumu ayrı tutulur.
+- Bu kriterler tasarımdır; uygulama kodu ve yeni testler henüz yazılmadı veya çalıştırılmadı.
